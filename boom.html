@@ -1,0 +1,491 @@
+<!-- 
+    Project: AR English Eat (M.1 Adventure)
+    Description: เกม AR กินคำศัพท์ภาษาอังกฤษสำหรับนักเรียนชั้น ม.1 โดยใช้ Face Tracking
+    Tech Stack: HTML5, TailwindCSS, MediaPipe FaceMesh
+    
+    วิธีนำลง GitHub:
+    1. สร้าง Repository ใหม่
+    2. อัปโหลดไฟล์นี้ในชื่อ "index.html"
+    3. ไปที่ Settings > Pages > เลือก Branch main > Save
+-->
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+    <title>AR English Eat - M.1 Adventure</title>
+    
+    <!-- Libraries -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;600;800&display=swap" rel="stylesheet">
+    
+    <style>
+        /* Custom Styles & Animation */
+        body { font-family: 'Prompt', sans-serif; background: #0f172a; overscroll-behavior: none; }
+        canvas { width: 100%; height: 100%; object-fit: cover; }
+        .glass { background: rgba(17, 24, 39, 0.85); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.1); }
+        .btn-main { background: linear-gradient(180deg, #a855f7 0%, #7e22ce 100%); box-shadow: 0 4px 0 #581c87; transition: transform 0.1s; }
+        .btn-main:active { transform: translateY(4px); box-shadow: none; }
+        .loader { width: 40px; height: 40px; border: 4px solid #FFF; border-bottom-color: #a855f7; border-radius: 50%; animation: spin 1s linear infinite; }
+        .floating { animation: float 3s ease-in-out infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+    </style>
+</head>
+<body class="h-screen w-screen overflow-hidden text-white select-none">
+
+    <!-- Game Area -->
+    <div id="game-container" class="relative w-full h-full flex justify-center items-center">
+        <!-- Camera & Canvas -->
+        <video class="hidden" playsinline></video>
+        <canvas id="output-canvas" class="absolute inset-0"></canvas>
+        
+        <!-- Loading Overlay -->
+        <div id="quick-loader" class="absolute z-20 flex flex-col items-center justify-center pointer-events-none hidden">
+            <span class="loader mb-2"></span>
+            <span class="text-xs bg-black/50 px-3 py-1 rounded-full">กำลังเปิดกล้อง...</span>
+        </div>
+
+        <!-- HUD (Heads-Up Display) -->
+        <div id="ui-layer" class="absolute inset-0 pointer-events-none flex flex-col justify-between p-4 z-10">
+            <!-- Top Bar -->
+            <div id="hud" class="glass rounded-2xl p-3 flex flex-col gap-2 transition-opacity duration-300 hidden">
+                <div class="flex justify-between items-center px-1">
+                    <div class="flex items-center gap-3">
+                        <div class="w-10 h-10 bg-purple-600 rounded-lg flex items-center justify-center font-bold text-xl shadow-lg" id="score-box">0</div>
+                        <div class="text-xs text-gray-300">
+                            <div class="font-bold text-white">SCORE</div>
+                            <div id="player-label">Guest</div>
+                        </div>
+                    </div>
+                </div>
+                <div id="question-text" class="text-center text-yellow-300 text-lg md:text-xl font-bold py-1 bg-black/20 rounded-lg">Loading...</div>
+            </div>
+            <!-- Notifications -->
+            <div id="toast" class="self-center glass px-6 py-2 rounded-full text-sm font-bold hidden animate-bounce"></div>
+        </div>
+
+        <!-- Screen: Login -->
+        <div id="screen-login" class="absolute inset-0 bg-[#0f172a] z-50 flex flex-col justify-center items-center p-6">
+            <button onclick="UI.toggleAdmin(true)" class="absolute top-4 right-4 text-xs text-gray-500 hover:text-white transition">🔒 Admin</button>
+            <div class="text-center mb-6 floating">
+                <h1 class="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-purple-400 to-pink-500">AR English Eat</h1>
+                <p class="text-gray-400 text-sm">M.1 Adventure</p>
+            </div>
+            <div class="glass p-6 rounded-3xl w-full max-w-sm space-y-3 shadow-2xl">
+                <input type="text" id="inp-name" class="w-full bg-gray-800/50 border border-gray-600 rounded-xl p-3 text-white focus:border-purple-500 outline-none transition" placeholder="ชื่อเล่น">
+                <input type="number" id="inp-num" class="w-full bg-gray-800/50 border border-gray-600 rounded-xl p-3 text-white focus:border-purple-500 outline-none transition" placeholder="เลขที่">
+                <button onclick="Game.init()" class="w-full btn-main py-3 rounded-xl font-bold text-lg pointer-events-auto mt-2">🚀 เริ่มเลย</button>
+            </div>
+        </div>
+
+        <!-- Screen: Speech -->
+        <div id="screen-speech" class="absolute inset-0 bg-black/90 z-30 hidden flex-col justify-center items-center text-center p-6 backdrop-blur-md">
+            <h2 class="text-xl text-purple-300 font-bold mb-2">พูดคำนี้</h2>
+            <div id="sp-word" class="text-5xl font-extrabold text-white mb-2 tracking-wide drop-shadow-lg">...</div>
+            <div id="sp-meaning" class="text-xl text-yellow-400 font-bold bg-gray-800 px-4 py-2 rounded-full border border-yellow-500/30 mb-8">...</div>
+            <div class="relative w-32 h-32 flex items-center justify-center">
+                <div class="absolute inset-0 bg-purple-600 rounded-full opacity-20 animate-ping"></div>
+                <div class="text-4xl z-10">🎙️</div>
+            </div>
+            <p id="sp-status" class="mt-8 text-yellow-400 animate-pulse font-bold">กำลังฟัง...</p>
+            <button onclick="Speech.end(false)" class="mt-6 text-xs text-gray-500 underline pointer-events-auto hover:text-white">ข้าม (ไม่ได้โบนัส)</button>
+        </div>
+
+        <!-- Screen: End Game -->
+        <div id="screen-end" class="absolute inset-0 bg-[#0f172a]/95 z-50 hidden flex-col justify-center items-center p-6 text-center">
+            <h1 class="text-5xl font-black text-white mb-2">จบเกม!</h1>
+            <div class="text-gray-400 mb-6"><span id="end-player" class="text-purple-400 font-bold text-xl">Guest</span></div>
+            <div class="bg-gray-800/50 p-8 rounded-full border-4 border-yellow-400/50 mb-6 w-40 h-40 flex items-center justify-center">
+                <div><div class="text-xs text-gray-400">SCORE</div><div id="final-score" class="text-5xl font-black text-yellow-400">0</div></div>
+            </div>
+            <div id="save-msg" class="h-6 text-sm text-green-400 font-bold mb-4"></div>
+            <button onclick="Export.self()" class="w-full max-w-xs bg-green-600 hover:bg-green-700 py-3 rounded-xl font-bold mb-3 pointer-events-auto shadow-lg transition">📥 โหลดคะแนน</button>
+            <button onclick="location.reload()" class="w-full max-w-xs bg-gray-700 hover:bg-gray-600 py-3 rounded-xl font-bold pointer-events-auto shadow-lg transition">🔄 เล่นอีกครั้ง</button>
+        </div>
+
+        <!-- Screen: Admin -->
+        <div id="screen-admin" class="absolute inset-0 bg-black/95 z-[60] hidden flex-col justify-center items-center p-6">
+            <!-- Login -->
+            <div id="admin-login" class="glass p-6 rounded-2xl w-full max-w-xs text-center">
+                <h3 class="font-bold mb-4">🔑 Admin Access</h3>
+                <input type="password" id="admin-pass" class="w-full bg-gray-800 p-2 rounded mb-4 text-center border border-gray-600" placeholder="PIN Code">
+                <div class="flex gap-2">
+                    <button onclick="UI.toggleAdmin(false)" class="flex-1 py-2 bg-gray-700 rounded hover:bg-gray-600">Cancel</button>
+                    <button onclick="Admin.login()" class="flex-1 py-2 bg-blue-600 rounded font-bold hover:bg-blue-500">Login</button>
+                </div>
+            </div>
+            <!-- Panel -->
+            <div id="admin-panel" class="hidden w-full max-w-md h-3/4 glass rounded-xl flex flex-col shadow-2xl">
+                <div class="p-3 border-b border-gray-700 flex justify-between bg-gray-800 rounded-t-xl">
+                    <span class="font-bold text-purple-400">Scoreboard</span>
+                    <button onclick="UI.toggleAdmin(false)" class="text-xs bg-gray-700 px-2 py-1 rounded hover:bg-gray-600">Close</button>
+                </div>
+                <div class="flex-1 overflow-auto p-0">
+                    <table class="w-full text-sm text-left text-gray-300">
+                        <thead class="bg-gray-900 text-xs uppercase sticky top-0"><tr><th class="p-3">Time</th><th class="p-3">Name</th><th class="p-3 text-right">Score</th></tr></thead>
+                        <tbody id="admin-list" class="divide-y divide-gray-700"></tbody>
+                    </table>
+                </div>
+                <div class="p-3 bg-gray-800 flex justify-between rounded-b-xl">
+                    <button onclick="Admin.loadData()" class="text-blue-400 text-xs hover:text-blue-300">↻ Refresh</button>
+                    <button onclick="Export.all()" class="bg-green-600 px-3 py-1 rounded text-xs font-bold hover:bg-green-500">📥 Excel All</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase Logic -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, getDocs, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Initialize Firebase
+        const app = initializeApp(JSON.parse(__firebase_config));
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        signInAnonymously(auth).catch(e => console.warn("Offline Mode"));
+
+        // Expose Firebase functions to global scope
+        window.FB = {
+            save: async (state) => {
+                if (!auth.currentUser) return "Offline";
+                try {
+                    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'scores'), {
+                        name: state.user.name, number: state.user.number, score: state.score,
+                        history: state.history, timestamp: serverTimestamp(), date: new Date().toLocaleString()
+                    });
+                    return "Success";
+                } catch (e) { return "Error"; }
+            },
+            load: async () => {
+                if (!auth.currentUser) return [];
+                const snap = await getDocs(collection(db, 'artifacts', appId, 'public', 'data', 'scores'));
+                let docs = [];
+                snap.forEach(d => docs.push(d.data()));
+                return docs.sort((a,b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
+            }
+        };
+    </script>
+
+    <!-- Main Game Logic -->
+    <script>
+        // --- 1. CONFIGURATION ---
+        const CONFIG = {
+            gravity: 1.5,
+            spawnRate: 110,
+            eatDistance: 100,
+            mouthThreshold: 0.04
+        };
+
+        const QUESTIONS = [
+            { q: "Yesterday, I ___ to school.", c: "went", w: ["go","goes"], m: "ไป (อดีต)" },
+            { q: "I don't have ___ money.", c: "any", w: ["some","a"], m: "บ้าง (ปฏิเสธ)" },
+            { q: "This book is ___.", c: "mine", w: ["my","me"], m: "ของฉัน" },
+            { q: "Opposite of 'Small'", c: "Big", w: ["Short","Long"], m: "ใหญ่" },
+            { q: "A ___ teaches students.", c: "Teacher", w: ["Doctor","Pilot"], m: "ครู" },
+            { q: "___ you speak English?", c: "Do", w: ["Are","Is"], m: "ใช้ถามกริยา" },
+            { q: "She is ___ than me.", c: "taller", w: ["tall","tallest"], m: "สูงกว่า" },
+            { q: "See you ___ Monday.", c: "on", w: ["in","at"], m: "ใช้กับ วัน" },
+            { q: "We ___ eating now.", c: "are", w: ["is","do"], m: "ใช้กับ We" },
+            { q: "Fish ___ in water.", c: "swim", w: ["fly","run"], m: "ว่ายน้ำ" }
+        ];
+
+        // --- 2. STATE MANAGEMENT ---
+        const State = {
+            playing: false,
+            score: 0,
+            qIndex: 0,
+            items: [],
+            history: [],
+            mouth: { x: 0, y: 0, open: false },
+            user: { name: '', number: '' },
+            pendingItem: null
+        };
+
+        // --- 3. UI CONTROLLER ---
+        const UI = {
+            $: (id) => document.getElementById(id),
+            show: (id) => UI.$(id).classList.remove('hidden'),
+            hide: (id) => UI.$(id).classList.add('hidden'),
+            flex: (id) => { UI.$(id).classList.remove('hidden'); UI.$(id).classList.add('flex'); },
+            
+            updateScore: () => UI.$('score-box').innerText = State.score,
+            
+            toast: (msg, type = 'red') => {
+                const t = UI.$('toast');
+                t.innerText = msg;
+                t.className = `self-center glass px-6 py-2 rounded-full text-sm font-bold animate-bounce ${type === 'green' ? 'text-green-400' : 'text-red-400'}`;
+                UI.show('toast');
+                setTimeout(() => UI.hide('toast'), 1500);
+            },
+            
+            toggleAdmin: (show) => {
+                if(show) UI.flex('screen-admin'); 
+                else { UI.hide('screen-admin'); UI.show('admin-login'); UI.hide('admin-panel'); }
+            }
+        };
+
+        // --- 4. GAME ENGINE ---
+        const Game = {
+            ctx: document.getElementById('output-canvas').getContext('2d'),
+            
+            init: async () => {
+                const name = UI.$('inp-name').value.trim();
+                const num = UI.$('inp-num').value.trim();
+                if (!name || !num) return alert("กรุณากรอกชื่อและเลขที่");
+                
+                State.user = { name, number: num };
+                UI.$('player-label').innerText = name;
+                UI.$('end-player').innerText = name;
+                
+                UI.hide('screen-login');
+                UI.show('quick-loader');
+                
+                // Initialize Camera & AI
+                const video = document.querySelector('video');
+                const faceMesh = new FaceMesh({locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}`});
+                faceMesh.setOptions({maxNumFaces: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5});
+                faceMesh.onResults(Game.onResults);
+                
+                const camera = new Camera(video, {
+                    onFrame: async () => await faceMesh.send({image: video}),
+                    width: 1280, height: 720
+                });
+                await camera.start();
+            },
+
+            start: () => {
+                State.playing = true;
+                State.score = 0;
+                State.qIndex = 0;
+                UI.flex('hud');
+                UI.hide('quick-loader');
+                Game.loadLevel();
+                Game.loop();
+            },
+
+            loadLevel: () => {
+                UI.$('question-text').innerText = `${State.qIndex + 1}. ${QUESTIONS[State.qIndex].q}`;
+                UI.updateScore();
+                window.readQuestion();
+            },
+
+            loop: () => {
+                if (!State.playing) return;
+                
+                // Spawn
+                if (Math.random() * 1000 < (1000 / CONFIG.spawnRate)) Game.spawnItem();
+
+                // Draw Items
+                Game.ctx.font = "bold 28px 'Prompt'";
+                Game.ctx.textAlign = "center";
+                Game.ctx.textBaseline = "middle";
+
+                for (let i = State.items.length - 1; i >= 0; i--) {
+                    let it = State.items[i];
+                    it.y += it.vy;
+                    it.x += it.vx;
+
+                    // Draw
+                    const tw = Game.ctx.measureText(it.text).width + 30;
+                    Game.ctx.fillStyle = it.type === 'c' ? "rgba(34, 197, 94, 0.9)" : "rgba(239, 68, 68, 0.9)";
+                    Game.ctx.beginPath();
+                    Game.ctx.roundRect(it.x - tw/2, it.y - 23, tw, 46, 15);
+                    Game.ctx.fill();
+                    Game.ctx.fillStyle = "white";
+                    Game.ctx.fillText(it.text, it.x, it.y);
+
+                    // Logic
+                    const dist = Math.sqrt((it.x - State.mouth.x)**2 + (it.y - State.mouth.y)**2);
+                    if (dist < CONFIG.eatDistance && State.mouth.open) {
+                        Game.handleEat(it, i);
+                    } else if (it.y > Game.ctx.canvas.height + 50) {
+                        State.items.splice(i, 1);
+                    }
+                }
+                requestAnimationFrame(Game.loop);
+            },
+
+            spawnItem: () => {
+                const q = QUESTIONS[State.qIndex];
+                const isCorrect = Math.random() > 0.4;
+                State.items.push({
+                    x: Math.random() * (Game.ctx.canvas.width - 100) + 50, y: -50,
+                    text: isCorrect ? q.c : q.w[Math.floor(Math.random() * q.w.length)],
+                    type: isCorrect ? 'c' : 'w',
+                    vx: (Math.random() - 0.5) * 1.5, vy: Math.random() * 1.5 + CONFIG.gravity
+                });
+            },
+
+            handleEat: (item, idx) => {
+                if (item.type === 'c') {
+                    // Correct -> Pause & Speech
+                    State.items = [];
+                    State.pendingItem = item;
+                    State.playing = false;
+                    Speech.start();
+                } else {
+                    // Wrong
+                    State.items.splice(idx, 1);
+                    State.score = Math.max(0, State.score - 5);
+                    UI.updateScore();
+                    UI.toast(`กินผิด! ${item.text} -5`);
+                    State.history.push({ q: QUESTIONS[State.qIndex].q, ans: item.text, res: 'Wrong' });
+                }
+            },
+
+            onResults: (res) => {
+                const w = Game.ctx.canvas.width = window.innerWidth;
+                const h = Game.ctx.canvas.height = window.innerHeight;
+                
+                // Draw Mirrored Video
+                Game.ctx.save();
+                Game.ctx.translate(w, 0);
+                Game.ctx.scale(-1, 1);
+                Game.ctx.clearRect(0, 0, w, h);
+                Game.ctx.drawImage(res.image, 0, 0, w, h);
+                Game.ctx.restore();
+
+                // Face Logic
+                if (res.multiFaceLandmarks && res.multiFaceLandmarks.length > 0) {
+                    const lm = res.multiFaceLandmarks[0];
+                    const uLip = lm[13], lLip = lm[14], head = lm[10], chin = lm[152];
+                    
+                    State.mouth.open = Math.abs(uLip.y - lLip.y) > (Math.abs(head.y - chin.y) * CONFIG.mouthThreshold);
+                    State.mouth.x = (1 - ((uLip.x + lLip.x) / 2)) * w; // Mirror X
+                    State.mouth.y = ((uLip.y + lLip.y) / 2) * h;
+
+                    // Draw Mouth Marker
+                    Game.ctx.beginPath();
+                    Game.ctx.arc(State.mouth.x, State.mouth.y, State.mouth.open ? 40 : 20, 0, 2 * Math.PI);
+                    Game.ctx.lineWidth = 4;
+                    Game.ctx.strokeStyle = State.mouth.open ? '#4ade80' : '#f472b6';
+                    Game.ctx.stroke();
+
+                    // Auto-start on first frame
+                    if (UI.$('quick-loader').className.indexOf('hidden') === -1) {
+                         Game.start();
+                    }
+                }
+            }
+        };
+
+        // --- 5. SPEECH SYSTEM ---
+        const Speech = {
+            rec: null,
+            init: () => {
+                const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+                if (SR) {
+                    Speech.rec = new SR();
+                    Speech.rec.lang = 'en-US';
+                    Speech.rec.interimResults = true;
+                    Speech.rec.onresult = Speech.onResult;
+                }
+            },
+            
+            start: () => {
+                const q = QUESTIONS[State.qIndex];
+                UI.$('sp-word').innerText = State.pendingItem.text;
+                UI.$('sp-meaning').innerText = q.m;
+                UI.flex('screen-speech');
+                
+                if (Speech.rec) {
+                    try { Speech.rec.start(); } catch(e){}
+                } else {
+                    UI.$('sp-status').innerText = "ไม่รองรับเสียง (รอสักครู่)";
+                    setTimeout(() => Speech.end(false), 2000);
+                }
+            },
+
+            onResult: (e) => {
+                const t = e.results[e.results.length-1][0].transcript.toLowerCase();
+                const target = State.pendingItem.text.toLowerCase();
+                // Easy Match Logic
+                if (t.includes(target) || target.includes(t) || (t[0] === target[0] && Math.abs(t.length - target.length) < 3)) {
+                    Speech.rec.stop();
+                    Speech.end(true);
+                }
+            },
+
+            end: (success) => {
+                if (Speech.rec) try { Speech.rec.stop(); } catch(e){}
+                UI.hide('screen-speech');
+                
+                const bonus = success ? 5 : 0;
+                State.score += (10 + bonus);
+                UI.toast(success ? `เยี่ยม! +${10+bonus}` : `ผ่าน! +10`, 'green');
+                
+                State.history.push({ q: QUESTIONS[State.qIndex].q, ans: State.pendingItem.text, res: 'Correct' });
+                
+                State.qIndex++;
+                if (State.qIndex >= QUESTIONS.length) {
+                    UI.flex('screen-end');
+                    UI.$('final-score').innerText = State.score;
+                    window.FB.save(State).then(res => UI.$('save-msg').innerText = res === "Success" ? "✅ บันทึกแล้ว" : "⚠️ ใช้ Excel แทน");
+                } else {
+                    State.playing = true;
+                    Game.loadLevel();
+                    Game.loop();
+                }
+            }
+        };
+        Speech.init();
+
+        // --- 6. ADMIN & EXPORT ---
+        const Admin = {
+            login: () => {
+                if (UI.$('admin-pass').value === '1234') {
+                    UI.hide('admin-login');
+                    UI.flex('admin-panel');
+                    Admin.loadData();
+                } else alert("รหัสผิด");
+            },
+            loadData: async () => {
+                UI.$('admin-list').innerHTML = '<tr><td colspan="3" class="p-4 text-center">Loading...</td></tr>';
+                const data = await window.FB.load();
+                window.adminCache = data;
+                UI.$('admin-list').innerHTML = data.map(d => `
+                    <tr class="border-b border-gray-700">
+                        <td class="p-3 font-mono text-xs">${d.date?.split(',')[0]||'-'}</td>
+                        <td class="p-3"><div class="font-bold text-white">${d.name}</div><div class="text-xs text-yellow-500">#${d.number}</div></td>
+                        <td class="p-3 text-right font-bold text-green-400">${d.score}</td>
+                    </tr>
+                `).join('');
+            }
+        };
+
+        const Export = {
+            save: (data, name) => {
+                const ws = XLSX.utils.aoa_to_sheet(data);
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
+                XLSX.writeFile(wb, `${name}.xlsx`);
+            },
+            self: () => Export.save([["Item","Result"], ...State.history.map(h=>[h.ans, h.res])], `Score_${State.user.name}`),
+            all: () => window.adminCache ? Export.save([["Time","Name","Score"], ...window.adminCache.map(d=>[d.date,d.name,d.score])], "All_Scores") : alert("No Data")
+        };
+
+        // --- 7. UTILS ---
+        window.readQuestion = () => {
+            if (State.playing) {
+                const u = new SpeechSynthesisUtterance(QUESTIONS[State.qIndex].q);
+                u.lang = 'en-US';
+                speechSynthesis.speak(u);
+            }
+        };
+        window.onresize = () => {
+            if(State.playing) { Game.ctx.canvas.width = window.innerWidth; Game.ctx.canvas.height = window.innerHeight; }
+        };
+
+        // Expose to HTML
+        window.Game = Game; window.UI = UI; window.Speech = Speech; window.Admin = Admin; window.Export = Export;
+    </script>
+</body>
+</html>
